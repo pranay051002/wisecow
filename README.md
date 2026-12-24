@@ -1,160 +1,125 @@
-# Wisecow - Docker, Kubernetes and GitHub Actions
+# Wisecow – DevOps Practical Assignment
 
-This project containerizes the Wisecow application and deploys it on Kubernetes running on an AWS EC2 instance. GitHub Actions automatically builds and pushes Docker images, then deploys the new image to Kubernetes. Traefik provides HTTPS access.
+## Objective
+Containerize the supplied Wisecow application, deploy it on Kubernetes with TLS, and automate image building and deployment using GitHub Actions.
 
-## Technologies
-
-- AWS EC2 (Ubuntu)
-- Docker and Docker Hub
-- Kubernetes (K3s)
-- GitHub Actions
-- Traefik Ingress
-- Kubernetes RBAC
-- OpenSSL and TLS
+- Original repository: https://github.com/nyrahul/wisecow
+- Implementation repository: https://github.com/pranay051002/wisecow
+- Docker Hub: `pranay051002/wisecow`
 
 ## Architecture
 
 ```text
-Developer pushes code
-         |
-         v
-GitHub Actions builds Docker image
-         |
-         v
-Docker Hub stores image
-         |
-         v
-GitHub Actions deploys image to Kubernetes
-         |
-         v
-Wisecow Deployment (2 replicas)
-
-Browser -- HTTPS --> Traefik Ingress --> Service --> Wisecow Pods
+GitHub push → GitHub Actions → Docker build → Docker Hub
+                                            ↓
+User → HTTPS → Traefik Ingress → ClusterIP Service → 2 Wisecow pods
+                                            ↑
+                            Self-hosted runner updates Deployment
 ```
 
-## 1. Clone the repository
+## 1. Infrastructure setup
 
-```bash
-git clone https://github.com/pranay051002/wisecow.git
-cd wisecow
-```
+I created an Ubuntu AWS EC2 instance and upgraded it to `t3.medium` after encountering memory limitations. I installed Docker and K3s, using the K3s Kubernetes CLI (`sudo k3s kubectl`). I allowed ports 80 and 443 for application access and configured SSH access for administration.
 
-## 2. Containerize the application
+## 2. Containerization
 
-Created a Dockerfile using Ubuntu 24.04 and installed the dependencies required by Wisecow, including cowsay, fortune and netcat.
-
-Build and test the image:
+I cloned the provided source repository and inspected the application script. I created a Dockerfile using Ubuntu 24.04 and installed the application dependencies, including cowsay, fortune and netcat. The application listens on port 4499.
 
 ```bash
 docker build -t wisecow .
-docker run -d --name wisecow-test -p 4499:4499 wisecow
-curl http://localhost:4499
+docker run -d --name wisecow -p 4499:4499 wisecow
 ```
 
-## 3. Push the image to Docker Hub
+I built and tested the image before deploying it, then pushed version `v2` to Docker Hub as `pranay051002/wisecow:v2`.
+
+## 3. Kubernetes deployment
+
+I created Kubernetes Deployment and ClusterIP Service manifests under `k8s/`. The deployment runs two replicas, and the service maps port 80 to container port 4499.
 
 ```bash
-docker login
-docker tag wisecow pranay051002/wisecow:v2
-docker push pranay051002/wisecow:v2
+sudo k3s kubectl get nodes
+sudo k3s kubectl get deployments
+sudo k3s kubectl get pods
+sudo k3s kubectl get services
 ```
 
-## 4. Deploy to Kubernetes
+The deployment was verified with both replicas ready.
 
-K3s was installed on an AWS EC2 Ubuntu instance. Created:
+## 4. TLS and Ingress
 
-- `k8s/deployment.yaml`: runs two replicas of Wisecow on container port 4499.
-- `k8s/service.yaml`: exposes the application internally on port 80 and forwards traffic to port 4499.
-
-```bash
-kubectl apply -f k8s/deployment.yaml
-kubectl apply -f k8s/service.yaml
-kubectl get deployment wisecow
-kubectl get svc wisecow
-kubectl rollout status deployment/wisecow
-```
-
-## 5. Configure GitHub Actions CI/CD
-
-Created `.github/workflows/cicd.yaml` with two jobs:
-
-1. **Build:** Checks out the repository, logs in to Docker Hub and builds and pushes the image using the Git commit SHA and `latest` tags.
-2. **Deploy:** Runs after the build succeeds on a self-hosted runner, updates the Kubernetes Deployment image and verifies the rollout.
-
-Configured GitHub repository secrets:
-
-- `DOCKERHUB_USERNAME`
-- `DOCKERHUB_TOKEN`
-
-A self-hosted GitHub Actions runner was installed on the EC2 instance. A Kubernetes service account and restricted RBAC permissions were configured so the runner can update and verify the Wisecow Deployment without using cluster administrator credentials.
-
-The workflow deploys the new container image; infrastructure and Ingress manifests are applied separately by the administrator.
-
-## 6. Configure HTTPS using Traefik
-
-K3s already includes the Traefik Ingress Controller. No additional Ingress Controller was installed.
-
-### Generate a self-signed certificate
-
-```bash
-openssl req -x509 -nodes -days 365 -newkey rsa:2048 \
-  -keyout tls.key \
-  -out tls.crt \
-  -subj "/CN=wisecow.65.0.173.97.nip.io" \
-  -addext "subjectAltName=DNS:wisecow.65.0.173.97.nip.io"
-```
-
-### Create the Kubernetes TLS Secret
-
-```bash
-sudo k3s kubectl create secret tls wisecow-tls \
-  --cert=tls.crt --key=tls.key -n default
-```
-
-### Apply the Ingress
-
-Created `k8s/ingress.yaml` to route traffic through Traefik to the Wisecow Service using the `wisecow-tls` Secret.
+I generated a self-signed certificate for the test hostname using OpenSSL, including the hostname in the Subject Alternative Name. I stored the certificate and private key in a Kubernetes TLS secret named `wisecow-tls`. I created a Traefik Ingress routing HTTPS traffic to the Wisecow service.
 
 ```bash
 sudo k3s kubectl apply -f k8s/ingress.yaml
-sudo k3s kubectl get ingress wisecow-ingress
-```
-
-Only the Ingress manifest was committed to GitHub. Never commit the TLS private key, certificates containing sensitive material, kubeconfig, or access tokens.
-
-## 7. Verify the application
-
-```bash
-sudo k3s kubectl get deployment wisecow
-sudo k3s kubectl rollout status deployment/wisecow
+sudo k3s kubectl get ingress
 curl -k https://wisecow.65.0.173.97.nip.io
 ```
 
-The rollout completed successfully with both replicas ready. The HTTPS test returned the Wisecow application response.
+The HTTPS request returned the application response. The `-k` flag bypasses certificate trust verification because this is a self-signed test certificate, not a publicly trusted certificate.
 
-**Application URL:** https://wisecow.65.0.173.97.nip.io
+To avoid permanently hardcoding the EC2 address in the manifest, I replaced the hostname with `${APP_HOST}` and rendered it using `envsubst`:
 
-## Repository structure
-
-```text
-.
-├── .github/workflows/cicd.yaml
-├── Dockerfile
-├── README.md
-├── wisecow.sh
-└── k8s/
-    ├── deployment.yaml
-    ├── service.yaml
-    └── ingress.yaml
+```bash
+export APP_HOST='wisecow.65.0.173.97.nip.io'
+envsubst '${APP_HOST}' < k8s/ingress.yaml | sudo k3s kubectl apply -f -
 ```
 
-Other upstream files may also be present.
+This is manual parameterization, not automatic IP discovery. If the EC2 public IP changes, the hostname and certificate must be updated and the TLS secret recreated. An Elastic IP and trusted certificate would be appropriate improvements for a persistent public endpoint.
 
-## Important notes
+## 5. GitHub Actions CI/CD
 
-- This is a single-node K3s demonstration on EC2, not an EKS or AWS ALB deployment.
-- The TLS certificate is self-signed. HTTPS is encrypted, but browsers will show a trust warning. `curl -k` is used only for this demonstration.
-- The application URL depends on the EC2 public IP. If it changes, update the hostname and certificate configuration.
-- The self-hosted runner and deployment credentials are intended for this demonstration; production environments require stronger isolation and credential management.
-- Stop or terminate unused AWS resources to avoid unnecessary charges.
+I created a GitHub Actions workflow with two stages:
+
+1. **Build and push:** checkout source, authenticate to Docker Hub using GitHub secrets, build the image, tag it with the commit SHA and `latest`, and push it to Docker Hub.
+2. **Deploy:** use a self-hosted runner on the EC2 instance to update the Kubernetes Deployment image and verify the rollout.
+
+I registered the self-hosted runner with the repository. The deployment updates the application image using Kubernetes rather than recreating the cluster. The workflow was executed successfully.
+
+## 6. Kubernetes RBAC
+
+I created a dedicated `github-deployer` service account and configured restricted RBAC access for the Wisecow deployment. The runner uses a separate kubeconfig and a temporary service-account token instead of full administrator credentials. I corrected the required deployment listing permissions during testing.
+
+The temporary token must be rotated before expiry. A self-hosted runner on a public repository also requires appropriate workflow execution restrictions to prevent untrusted code from running on the host.
+
+## 7. Final verification
+
+```bash
+sudo k3s kubectl get deployment wisecow
+sudo k3s kubectl rollout status deployment/wisecow --timeout=10s
+```
+
+Observed output:
+
+```text
+NAME      READY   UP-TO-DATE   AVAILABLE
+wisecow   2/2     2            2
+
+deployment "wisecow" successfully rolled out
+```
+
+Verified:
+
+- Docker image built and pushed successfully.
+- Kubernetes deployment running with two ready replicas.
+- HTTPS application response received through Traefik.
+- GitHub Actions build and deployment completed successfully.
+
+Test endpoint at the time of verification: `https://wisecow.65.0.173.97.nip.io` (not guaranteed to remain available after stopping or restarting EC2).
+
+## 8. Challenges and solutions
+
+| Challenge | Solution |
+|---|---|
+| Insufficient instance memory | Upgraded to t3.medium |
+| CI/CD Kubernetes permission errors | Adjusted restricted RBAC permissions |
+| Secure external access | Configured TLS secret and Traefik Ingress |
+| Changing EC2 public IP | Parameterized Ingress hostname with envsubst |
+
+## 9. Limitations and cleanup
+
+This is a single-node assessment environment, not a highly available production cluster. The TLS certificate is self-signed, and the deployment workflow updates the image rather than automatically reconciling all Kubernetes manifests. Stop or terminate unused EC2 resources after evaluation to avoid unnecessary charges.
+
+## Conclusion
+
+I successfully containerized the Wisecow application, deployed it to Kubernetes on AWS EC2, enabled HTTPS through Traefik, and automated image building and rolling deployment with GitHub Actions. I verified the deployment and application response in the assessment environment.
 
