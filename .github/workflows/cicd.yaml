@@ -28,17 +28,17 @@ jobs:
             ${{ secrets.DOCKERHUB_USERNAME }}/wisecow:${{ github.sha }}
             ${{ secrets.DOCKERHUB_USERNAME }}/wisecow:latest
 
-   deploy:
-     needs: build
-     runs-on: [self-hosted, Linux, X64]
-     environment: production
+  deploy:
+    needs: build
+    runs-on: [self-hosted, Linux, X64]
+    environment: production
 
-     steps:
-       - name: Deploy Wisecow to Kubernetes
-          run: |
-            kubectl set image deployment/wisecow \
-             wisecow=${{ secrets.DOCKERHUB_USERNAME }}/wisecow:${{ github.sha }}
+    steps:
+      - name: Deploy Wisecow to Kubernetes
+        run: |
+          kubectl set image deployment/wisecow \
+            wisecow=${{ secrets.DOCKERHUB_USERNAME }}/wisecow:${{ github.sha }}
 
-       - name: Verify deployment
-          run: |
-            kubectl rollout status deployment/wisecow --timeout=120s
+      - name: Verify deployment
+        run: |
+          kubectl rollout status deployment/wisecow --timeout=120s
