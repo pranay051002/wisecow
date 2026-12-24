@@ -7,10 +7,10 @@ spec:
   ingressClassName: traefik
   tls:
     - hosts:
-        - wisecow.65.0.173.97.nip.io
+        - ${APP_HOST}
       secretName: wisecow-tls
   rules:
-    - host: wisecow.65.0.173.97.nip.io
+    - host: ${APP_HOST}
       http:
         paths:
           - path: /
